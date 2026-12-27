@@ -370,6 +370,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "uvicorn" },
+    { name = "vesper-node-kit" },
 ]
 
 [package.optional-dependencies]
@@ -387,5 +388,14 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8" },
     { name = "uvicorn", specifier = ">=0.30" },
+    { name = "vesper-node-kit", git = "https://github.com/proton-pidgeon/muse-charm.git?subdirectory=libs%2Fvesper-node-kit&rev=47962cb0befc745e280ba18cf2b70386b1acfd86" },
 ]
 provides-extras = ["dev"]
+
+[[package]]
+name = "vesper-node-kit"
+version = "0.1.0"
+source = { git = "https://github.com/proton-pidgeon/muse-charm.git?subdirectory=libs%2Fvesper-node-kit&rev=47962cb0befc745e280ba18cf2b70386b1acfd86#47962cb0befc745e280ba18cf2b70386b1acfd86" }
+dependencies = [
+    { name = "httpx" },
+]

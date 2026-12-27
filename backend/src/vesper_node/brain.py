@@ -12,6 +12,10 @@ It mirrors ``vesper-voice/server/src/vesper_voice/brain_llm.py::BrainLLM.ask``:
 * logs carry status codes, exception class names, char counts and latency. They never carry
   the token, the request text or the reply.
 
+Shared library (stackchan-vesper task 04a): the ``/ask`` contract above lives in the pinned
+``vesper_node_kit.brain`` (shared with the StackChan shim). This module re-exports it, runs it
+under the node's logger name (``vesper_node.brain``) and adds the node-only announcements claim.
+
 Announcements (task 18): :meth:`BrainClient.claim_announcements` calls the brain's
 ``POST /node/announcements/claim`` (same host, port and bearer as ``/ask``) for the node's due
 timers and reminders. The brain marks what it returns as delivered (at most once), so the call
@@ -30,17 +34,39 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from vesper_node_kit.brain import (
+    ASK_TIMEOUT_S,
+    MAX_TEXT_CHARS,
+    NODE_CHANNEL,
+    AskError,
+    Reply,
+    with_room_context,
+)
+from vesper_node_kit.brain import BrainClient as _KitBrainClient
+
+__all__ = [
+    "ASK_TIMEOUT_S",
+    "CLAIM_PATH",
+    "CLAIM_TIMEOUT_S",
+    "MAX_ANNOUNCEMENTS",
+    "MAX_ANNOUNCEMENT_CHARS",
+    "MAX_TEXT_CHARS",
+    "NODE_CHANNEL",
+    "AskError",
+    "BrainClient",
+    "ParsedAnnouncements",
+    "Reply",
+    "claim_url_for",
+    "parse_announcements",
+    "with_room_context",
+]
 
 log = logging.getLogger("vesper_node.brain")
 
-ASK_TIMEOUT_S = 30.0
-MAX_TEXT_CHARS = 1000  # brain_service.MAX_TEXT_CHARS
-NODE_CHANNEL = "node"
 CLAIM_PATH = "/node/announcements/claim"
 CLAIM_TIMEOUT_S = 3.0  # + the app's 2 s TTS budget stays inside the firmware's response wait
 MAX_ANNOUNCEMENTS = 5  # the brain returns at most 5 per claim
@@ -87,25 +113,9 @@ def parse_announcements(payload: Any) -> ParsedAnnouncements:
     return ParsedAnnouncements(texts, len(items) - len(texts), unlabeled)
 
 
-def with_room_context(text: str, room: str | None) -> str:
-    """Prepend the node's room (registry value, operator-set and charset-restricted)."""
-    if not room:
-        return text
-    return f"[Vesper node in the {room}] {text}"
+class BrainClient(_KitBrainClient):
+    """The kit's ``/ask`` client under the node's logger, plus the announcements claim."""
 
-
-class AskError(RuntimeError):
-    """The brain could not produce a reply. The message is a short label."""
-
-
-@dataclass(frozen=True)
-class Reply:
-    text: str
-    actions: int
-    latency_s: float
-
-
-class BrainClient:
     def __init__(
         self,
         *,
@@ -114,61 +124,18 @@ class BrainClient:
         timeout_s: float = ASK_TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._ask_url = ask_url
+        super().__init__(
+            ask_url=ask_url, token=token, timeout_s=timeout_s, transport=transport, logger=log
+        )
         self._claim_url = claim_url_for(ask_url)
-        self._token = token
-        self._client = httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_s), follow_redirects=False, transport=transport
-        )
-
-    async def ask(self, text: str, *, node_id: str) -> Reply:
-        started = time.monotonic()
-        try:
-            resp = await self._client.post(
-                self._ask_url,
-                json={"text": text, "device_id": node_id, "channel": NODE_CHANNEL},
-                headers={"Authorization": f"Bearer {self._token}"},
-            )
-        except httpx.TimeoutException:
-            log.warning("ask timed out: node=%s after=%.1fs", node_id, time.monotonic() - started)
-            raise AskError("timeout") from None
-        except httpx.HTTPError as e:  # class name only: messages can embed URLs
-            log.warning("ask failed: node=%s reason=%s", node_id, type(e).__name__)
-            raise AskError("unreachable") from None
-        latency = time.monotonic() - started
-        if resp.status_code != 200:
-            log.warning("ask failed: node=%s status=%d", node_id, resp.status_code)
-            raise AskError(f"http_{resp.status_code}")
-        try:
-            payload = resp.json()
-            spoken = payload.get("text")
-            actions = payload.get("actions") or []
-        except (ValueError, AttributeError):
-            spoken, actions = None, []
-        if not isinstance(spoken, str) or not spoken.strip():
-            log.warning("ask failed: node=%s reason=no_text", node_id)
-            raise AskError("no_text")
-        n_actions = len(actions) if isinstance(actions, list) else 0
-        log.info(
-            "ask ok: node=%s chars_in=%d chars_out=%d actions=%d latency=%.2fs",
-            node_id,
-            len(text),
-            len(spoken),
-            n_actions,
-            latency,
-        )
-        return Reply(spoken.strip(), n_actions, latency)
 
     async def claim_announcements(self, *, node_id: str) -> list[str]:
         """Due announcements for ``node_id`` (spoken sentences), oldest first. Never raises:
         any failure is ``[]`` plus a warning. No retries (the claim is at-most-once)."""
         started = time.monotonic()
         try:
-            resp = await self._client.post(
-                self._claim_url,
-                json={"device_id": node_id},
-                headers={"Authorization": f"Bearer {self._token}"},
-                timeout=CLAIM_TIMEOUT_S,
+            resp = await self.post_json(
+                self._claim_url, {"device_id": node_id}, timeout_s=CLAIM_TIMEOUT_S
             )
         except httpx.TimeoutException:
             log.warning("announcements claim timed out: node=%s", node_id)
@@ -204,6 +171,3 @@ class BrainClient:
                 time.monotonic() - started,
             )
         return texts
-
-    async def aclose(self) -> None:
-        await self._client.aclose()

@@ -7,7 +7,14 @@ dependencies = [
     "fastapi>=0.115",
     "httpx>=0.28.1",
     "uvicorn>=0.30",
+    "vesper-node-kit==0.1.0",
 ]
+
+# Shared library (stackchan-vesper task 04a): pinned by full commit SHA, never tracking head,
+# even though it lives in this repo (libs/vesper-node-kit). Moving the pin is a reviewed
+# commit; Kev replaces the rev with the release tag vesper-node-kit-v0.1.0 at rollout (04b).
+[tool.uv.sources]
+vesper-node-kit = { git = "https://github.com/proton-pidgeon/muse-charm.git", rev = "47962cb0befc745e280ba18cf2b70386b1acfd86", subdirectory = "libs/vesper-node-kit" }
 
 [project.optional-dependencies]
 dev = [
